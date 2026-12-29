@@ -1,0 +1,13 @@
+# YOLO11n vehicle detection configuration.
+# Model path is relative to the project root.
+model_path: models/yolo11n_416x256.onnx
+
+# ONNX Runtime CPU execution.
+cpu_threads: 4
+
+# Keep weak detections for the tracker's second confidence stage.
+confidence_threshold: 0.10
+iou_threshold: 0.45
+
+# COCO class IDs: car, motorcycle, bus, truck.
+class_ids: [2, 3, 5, 7]

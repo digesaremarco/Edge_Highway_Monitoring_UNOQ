@@ -1,0 +1,49 @@
+# Camera-specific geometry configuration.
+# All image coordinates refer to the original 640 x 360 frame.
+
+camera:
+  id: highway_camera_01
+  resolution: [640, 360]  # Width, height.
+
+# Bottom-centered ROI: 416 x 256, matching the ONNX input.
+# Crop bounds are exclusive on the right and bottom edges.
+roi:
+  x: 112
+  y: 104
+  width: 416
+  height: 256
+
+# Order determines the global tracking ID mapping.
+# Direction refers to vertical motion in image coordinates:
+# -1 = decreasing y; +1 = increasing y; 0 = direction gate disabled.
+carriageways:
+  A:
+    direction: -1
+    polygon:
+      - [288, 115]
+      - [312, 115]
+      - [306, 145]
+      - [290, 205]
+      - [273, 265]
+      - [245, 360]
+      - [112, 360]
+      - [112, 215]
+      - [190, 170]
+      - [247, 135]
+
+  B:
+    direction: 1
+    polygon:
+      - [325, 115]
+      - [350, 115]
+      - [403, 145]
+      - [465, 185]
+      - [528, 225]
+      - [528, 360]
+      - [396, 360]
+      - [367, 265]
+      - [350, 205]
+      - [335, 145]
+
+# Virtual measurement lines and their real-world distances will be
+# added after the line-crossing notebook has been validated.
