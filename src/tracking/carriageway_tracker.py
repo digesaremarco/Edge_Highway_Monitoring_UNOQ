@@ -6,11 +6,13 @@ road polygon and maintains an independent LowFPSTracker for each region.
 This prevents associations between vehicles on opposite carriageways.
 
 Local tracking IDs are converted into globally unique IDs before the
-results are merged into a single Detections container.
+results are merged into a single Detections container. The tracker also
+exposes all retained global IDs, including temporarily lost tracks,
+so downstream analytics can safely release permanently retired states.
 """
 
 from numbers import Integral
-from typing import Mapping, Optional, Sequence
+from typing import Mapping, Optional, Sequence, Set
 
 import cv2
 import numpy as np
@@ -189,6 +191,29 @@ class CarriagewayAwareTracker:
 
         # Merge confirmed observations from all carriageways.
         return Detections.merge(tracking_results)
+
+    def get_active_track_ids(self) -> Set[int]:
+        """
+        Return all global tracking IDs still retained by the local trackers.
+
+        Returns:
+            Set[int]: Globally unique IDs of confirmed and tentative
+                tracks, including temporarily lost tracks.
+
+        Note:
+            Call after update(). IDs absent from this set have been
+            permanently removed or have not yet been created. The set
+            must not be restricted to currently visible detections,
+            because temporarily lost tracks may be recovered.
+        """
+
+        num_regions = len(self.trackers)
+
+        return {
+            (int(local_id) - 1) * num_regions + region_id + 1
+            for region_id, tracker in enumerate(self.trackers)
+            for local_id in tracker.tracks
+        }
 
     def get_carriageway_index(self, track_id: int) -> int:
         """
