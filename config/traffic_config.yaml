@@ -1,0 +1,52 @@
+# Traffic analysis configuration for highway_camera_01.
+# All line endpoints are expressed in original 640 x 360 frame coordinates.
+# Carriageway names and directions are defined in camera_config.yaml.
+# Endpoints are ordered from left to right; entry and exit follow travel direction.
+
+line_config:
+  A:
+    entry: [[112, 285], [267, 285]]
+    exit:  [[164, 185], [295, 185]]
+    distance_m: 35.0
+    distance_verified: true
+
+  B:
+    entry: [[345, 185], [465, 185]]
+    exit:  [[374, 285], [528, 285]]
+    distance_m: 35.0
+    distance_verified: true
+
+# Metric distance confirmed for the current video viewpoint.
+# Verification of distance does not establish speed estimation accuracy.
+
+# Maximum source-time gap accepted for line crossing interpolation (seconds).
+max_gap_s: 0.6
+
+# Speed plausibility bounds, independent of configured speed thresholds (km/h).
+min_speed_kmh: 1.0
+max_speed_kmh: 250.0
+
+# Configurable demonstration speed thresholds (km/h).
+# Adapt these values to the road and vehicle restrictions.
+# A null threshold disables exceedance assessment for that class.
+# These values and detections are not suitable for legal enforcement.
+speed_limits:
+  car: 130.0
+  motorcycle: 130.0
+  bus: 100.0
+  truck: 80.0
+
+# Optional class-specific threshold overrides for each carriageway.
+limit_overrides:
+  A: {}
+  B: {}
+
+# Duration of non-overlapping traffic statistics windows (seconds).
+window_seconds: 10.0
+
+# Event-time buffer delay; must be at least max_gap_s.
+allowed_lateness_s: 0.6
+
+# Speed histogram resolution for approximate median and P85 (km/h).
+# Mean speed is computed from the unrounded estimates.
+speed_bin_width_kmh: 1.0
