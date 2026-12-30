@@ -205,7 +205,7 @@ $$
 where $\ell_i$ and $\ell_j$ are the respective bounding-box diagonal lengths in pixels. Bounding-box overlap is measured using Intersection over Union:
 
 $$
-\operatorname{IoU}(B_i,B_j)=
+\mathrm{IoU}(B_i,B_j)=
 \frac{|B_i\cap B_j|}{|B_i\cup B_j|}.
 $$
 
@@ -213,7 +213,7 @@ For compatible candidates, the association cost is:
 
 $$
 C_{ij}=0.75\,d_{ij}
-+0.25\bigl(1-\operatorname{IoU}(B_i,B_j)\bigr)
++0.25\bigl(1-\mathrm{IoU}(B_i,B_j)\bigr)
 +0.15\,\mathbb{1}[c_i\ne c_j]
 +C_{\mathrm{direction}}.
 $$
