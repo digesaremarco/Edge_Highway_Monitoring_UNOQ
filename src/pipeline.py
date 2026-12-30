@@ -2,8 +2,9 @@
 Integration pipeline for the highway monitoring system.
 
 HighwayMonitoringPipeline connects vehicle detection, carriageway-aware
-tracking, trajectory management and optional visualization. It loads the
-camera, detector and tracker configurations from YAML files.
+tracking, trajectory management, optional traffic analysis and visualization.
+It loads the camera, detector, tracker and traffic configurations from YAML
+files when their corresponding components are enabled.
 
 Frame acquisition remains independent: both recorded videos and live
 cameras provide FramePacket objects with source timestamps. Each pipeline
@@ -20,6 +21,7 @@ from typing import Dict, Iterable, Iterator, Optional, Tuple, Union
 import numpy as np
 import yaml
 
+from .analytics.traffic_analyzer import TrafficAnalyzer, TrafficUpdate
 from .data_types import Detections, FramePacket
 from .roi import ROI
 from .tracking.carriageway_tracker import CarriagewayAwareTracker
@@ -40,6 +42,9 @@ class PipelineResult:
         annotated_frame (Optional[np.ndarray]): Annotated BGR image.
         timings_ms (Dict[str, float]): Processing durations in milliseconds,
             independent of the source timestamp.
+        traffic_update (Optional[TrafficUpdate]): Newly generated crossings,
+            passages and completed traffic statistics windows. None when
+            traffic analysis is disabled.
     """
 
     packet: FramePacket
@@ -47,6 +52,7 @@ class PipelineResult:
     tracked_detections: Detections
     annotated_frame: Optional[np.ndarray]
     timings_ms: Dict[str, float]
+    traffic_update: Optional[TrafficUpdate] = None
 
 
 class HighwayMonitoringPipeline:
@@ -62,7 +68,8 @@ class HighwayMonitoringPipeline:
         visualizer: Optional[Visualizer] = None,
         expected_resolution: Optional[Tuple[int, int]] = None,
         max_idle_seconds: Optional[float] = None,
-        camera_id: Optional[str] = None
+        camera_id: Optional[str] = None,
+        traffic_analyzer: Optional[TrafficAnalyzer] = None
     ) -> None:
         """
         Initialize the pipeline using existing components.
@@ -77,7 +84,11 @@ class HighwayMonitoringPipeline:
             max_idle_seconds (Optional[float]): Remove stale trajectories
                 after this duration. None retains all trajectories.
             camera_id (Optional[str]): Camera configuration identifier.
+            traffic_analyzer (Optional[TrafficAnalyzer]): Streaming traffic
+                analysis component. None preserves detection and tracking only.
 
+        Returns:
+            None.
         """
 
         if expected_resolution is not None:
@@ -136,7 +147,9 @@ class HighwayMonitoringPipeline:
         self.expected_resolution = expected_resolution
         self.max_idle_seconds = max_idle_seconds
         self.camera_id = camera_id
+        self.traffic_analyzer = traffic_analyzer
         self.last_timestamp = None
+        self._traffic_finalized = False
 
     @staticmethod
     def _load_yaml(path: Path) -> dict:
@@ -165,14 +178,16 @@ class HighwayMonitoringPipeline:
         project_root: Optional[Union[str, Path]] = None,
         max_history: Optional[int] = None,
         max_idle_seconds: Optional[float] = None,
-        enable_visualization: bool = True
+        enable_visualization: bool = True,
+        enable_traffic_analysis: bool = False
     ) -> "HighwayMonitoringPipeline":
         """
-        Build the pipeline from the three project YAML configurations.
+        Build the pipeline from the project YAML configurations.
 
         Args:
             config_dir (str or Path): Directory containing camera_config.yaml,
-                detector_config.yaml and tracker_config.yaml.
+                detector_config.yaml, tracker_config.yaml and, if enabled,
+                traffic_config.yaml.
             project_root (Optional[str or Path]): Base directory for relative
                 model paths. Defaults to the parent of config_dir.
             max_history (Optional[int]): Maximum observations per trajectory.
@@ -180,6 +195,8 @@ class HighwayMonitoringPipeline:
             max_idle_seconds (Optional[float]): Stale trajectory removal
                 interval in source seconds. None disables removal.
             enable_visualization (bool): Initialize the visualizer.
+            enable_traffic_analysis (bool): Initialize virtual line crossing,
+                speed estimation, counting and traffic statistics.
 
         Returns:
             HighwayMonitoringPipeline: Configured processing pipeline.
@@ -252,6 +269,24 @@ class HighwayMonitoringPipeline:
                 polygons=tracker.polygons
             )
 
+        traffic_analyzer = None
+
+        if enable_traffic_analysis:
+
+            traffic_config = cls._load_yaml(config_dir / "traffic_config.yaml")
+
+            traffic_analyzer = TrafficAnalyzer(
+                directions={
+                    name: region["direction"]
+                    for name, region in carriageways.items()
+                },
+                class_names=class_names,
+                carriageway_index=tracker.get_carriageway_index,
+                **traffic_config
+            )
+
+            traffic_analyzer.validate_geometry(camera_config)
+
         return cls(
             detector=detector,
             tracker=tracker,
@@ -259,7 +294,8 @@ class HighwayMonitoringPipeline:
             visualizer=visualizer,
             expected_resolution=tuple(camera_config["camera"]["resolution"]),
             max_idle_seconds=max_idle_seconds,
-            camera_id=camera_config["camera"]["id"]
+            camera_id=camera_config["camera"]["id"],
+            traffic_analyzer=traffic_analyzer
         )
 
     def warmup(self, iterations: int = 3) -> None:
@@ -269,6 +305,8 @@ class HighwayMonitoringPipeline:
         Args:
             iterations (int): Number of dummy inferences.
 
+        Returns:
+            None.
         """
 
         self.detector.warmup(iterations)
@@ -277,23 +315,32 @@ class HighwayMonitoringPipeline:
         self,
         packet: FramePacket,
         visualize: bool = False,
-        show_carriageways: bool = False
+        show_carriageways: bool = False,
+        show_measurement_lines: bool = True,
+        show_speed: bool = True,
+        show_counts: bool = True
     ) -> PipelineResult:
         """
-        Process one acquired frame through detection, tracking and storage.
+        Process one frame through detection, tracking and optional traffic analysis.
 
         Args:
             packet (FramePacket): Original frame, frame ID and source timestamp.
                 Timestamps must increase strictly within the session.
             visualize (bool): Generate an annotated frame.
             show_carriageways (bool): Draw road polygons when visualizing.
+            show_measurement_lines (bool): Draw virtual measurement lines.
+            show_speed (bool): Display completed speed estimates.
+            show_counts (bool): Display cumulative vehicle counts.
 
         Returns:
-            PipelineResult: Detections, tracks, optional annotated frame
-                and processing durations.
+            PipelineResult: Detections, tracks, optional traffic update,
+                optional annotated frame and processing durations.
         """
 
         start = perf_counter()
+
+        if self._traffic_finalized:
+            raise RuntimeError("Traffic analysis has been finalized. Start a new pipeline session.")
 
         if not math.isfinite(packet.timestamp):
             raise ValueError("Source timestamp must be finite.")
@@ -344,6 +391,22 @@ class HighwayMonitoringPipeline:
 
         trajectory_ms = (perf_counter() - stage_start) * 1000.0
 
+        # Analyze confirmed observations using their original source time.
+        traffic_update = None
+        analytics_ms = 0.0
+
+        if self.traffic_analyzer is not None:
+
+            stage_start = perf_counter()
+
+            traffic_update = self.traffic_analyzer.update(
+                detections=tracked_detections,
+                timestamp_s=packet.timestamp,
+                active_track_ids=self.tracker.get_active_track_ids()
+            )
+
+            analytics_ms = (perf_counter() - stage_start) * 1000.0
+
         # Optional visualization is kept out of the tracking logic.
         annotated_frame = None
         visualization_ms = 0.0
@@ -352,11 +415,23 @@ class HighwayMonitoringPipeline:
 
             stage_start = perf_counter()
 
+            analytics_options = {}
+
+            if self.traffic_analyzer is not None:
+
+                analytics_options = {
+                    "traffic_analyzer": self.traffic_analyzer,
+                    "show_measurement_lines": show_measurement_lines,
+                    "show_speed": show_speed,
+                    "show_counts": show_counts
+                }
+
             annotated_frame = self.visualizer.draw(
                 frame=packet.frame,
                 detections=tracked_detections,
                 trajectory_manager=self.trajectory_manager,
-                show_carriageways=show_carriageways
+                show_carriageways=show_carriageways,
+                **analytics_options
             )
 
             visualization_ms = (perf_counter() - stage_start) * 1000.0
@@ -369,19 +444,27 @@ class HighwayMonitoringPipeline:
             "total": (perf_counter() - start) * 1000.0
         }
 
+        # Preserve the original timing schema for tracking-only workflows.
+        if self.traffic_analyzer is not None:
+            timings_ms["analytics"] = analytics_ms
+
         return PipelineResult(
             packet=packet,
             detections=detections,
             tracked_detections=tracked_detections,
             annotated_frame=annotated_frame,
-            timings_ms=timings_ms
+            timings_ms=timings_ms,
+            traffic_update=traffic_update
         )
 
     def run(
         self,
         source: Iterable[FramePacket],
         visualize: bool = False,
-        show_carriageways: bool = False
+        show_carriageways: bool = False,
+        show_measurement_lines: bool = True,
+        show_speed: bool = True,
+        show_counts: bool = True
     ) -> Iterator[PipelineResult]:
         """
         Process an iterable source without accumulating frames in memory.
@@ -391,9 +474,16 @@ class HighwayMonitoringPipeline:
                 source. Opening and closing it is the caller's responsibility.
             visualize (bool): Generate annotated frames.
             show_carriageways (bool): Draw carriageway boundaries.
+            show_measurement_lines (bool): Draw virtual measurement lines.
+            show_speed (bool): Display completed speed estimates.
+            show_counts (bool): Display cumulative vehicle counts.
 
         Yields:
             PipelineResult: Result of each processed frame.
+
+        Note:
+            Call finalize_traffic() after the final frame of the session
+            to retrieve the remaining finalized statistics windows.
         """
 
         for packet in source:
@@ -401,8 +491,73 @@ class HighwayMonitoringPipeline:
             yield self.process(
                 packet,
                 visualize=visualize,
-                show_carriageways=show_carriageways
+                show_carriageways=show_carriageways,
+                show_measurement_lines=show_measurement_lines,
+                show_speed=show_speed,
+                show_counts=show_counts
             )
+
+    def get_traffic_counts(self) -> dict:
+        """
+        Return immediate cumulative vehicle counts.
+
+        Args:
+            None.
+
+        Returns:
+            dict: Counts by class and carriageway.
+        """
+
+        if self.traffic_analyzer is None:
+            raise RuntimeError("Traffic analysis has not been enabled.")
+
+        return self.traffic_analyzer.get_counts()
+
+    def get_traffic_statistics(self) -> dict:
+        """
+        Return the cumulative traffic statistics snapshot.
+
+        Args:
+            None.
+
+        Returns:
+            dict: Statistics through the current event-time watermark.
+                After finalize_traffic(), all passages are included.
+        """
+
+        if self.traffic_analyzer is None:
+            raise RuntimeError("Traffic analysis has not been enabled.")
+
+        return self.traffic_analyzer.get_statistics()
+
+    def finalize_traffic(self) -> Tuple[dict, ...]:
+        """
+        Finalize the streaming traffic analysis after the last source frame.
+
+        Args:
+            None. Uses the last processed source timestamp.
+
+        Returns:
+            tuple: Remaining statistics windows, including a final partial
+                window if present. Returns an empty tuple when analysis is
+                disabled, no frames were processed or already finalized.
+
+        Note:
+            A finalized traffic session cannot process additional frames.
+            Create a new pipeline instance for another video or session.
+        """
+
+        if self.traffic_analyzer is None or self._traffic_finalized:
+            return ()
+
+        windows = (
+            self.traffic_analyzer.flush()
+            if self.last_timestamp is not None else ()
+        )
+
+        self._traffic_finalized = True
+
+        return windows
 
     def export_trajectories(
         self,
